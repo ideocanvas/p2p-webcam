@@ -47,9 +47,11 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handleVideoReceived = (stream: any) => {
+    console.log("Video received in handleVideoReceived callback");
     setRemoteStream(stream);
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = stream;
+      console.log("Set video source to stream");
     }
     toast.success(t("receive.streamReceived"));
   };

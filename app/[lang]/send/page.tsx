@@ -97,6 +97,7 @@ function SendPageContent() {
 
   const handleStartCamera = async () => {
     try {
+      setError(null);
       const peerManager = PeerManager.getInstance();
       await peerManager.startVideoStream();
       setIsStreaming(true);
@@ -108,7 +109,7 @@ function SendPageContent() {
       }
     } catch (err) {
       console.error("Failed to start camera:", err);
-      setError("Failed to start camera. Please check permissions.");
+      setError("Failed to start camera. Please check permissions and try again.");
     }
   };
 

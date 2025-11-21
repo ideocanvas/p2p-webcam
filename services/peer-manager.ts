@@ -438,6 +438,11 @@ class PeerManager {
       this.setConnectionState("transferring");
       this.log("info", "Starting video stream");
 
+      // Close existing peer connection if any
+      if (this.peerConnection) {
+        this.peerConnection.close();
+      }
+
       // Get user media
       this.localStream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -465,12 +470,17 @@ class PeerManager {
             type: "ice-candidate",
             candidate: event.candidate
           };
-          this.connection.send(JSON.stringify(message));
+          // Send as binary data to ensure proper transmission
+          const jsonString = JSON.stringify(message);
+          const binaryData = new TextEncoder().encode(jsonString);
+          this.connection.send(binaryData);
         }
       };
 
       // Create and send offer
+      this.log("info", "Creating offer");
       const offer = await this.peerConnection.createOffer();
+      this.log("info", "Setting local description");
       await this.peerConnection.setLocalDescription(offer);
 
       const offerMessage = {
@@ -478,8 +488,12 @@ class PeerManager {
         offer: offer
       };
 
+      // Send as binary data to ensure proper transmission
+      const offerJsonString = JSON.stringify(offerMessage);
+      const offerBinaryData = new TextEncoder().encode(offerJsonString);
       if (this.connection) {
-        this.connection.send(JSON.stringify(offerMessage));
+        this.connection.send(offerBinaryData);
+        this.log("info", "Sent video offer");
       }
 
       // Add video stream to tracking
@@ -509,6 +523,17 @@ class PeerManager {
     try {
       this.log("info", "Received video offer");
 
+      // Check if we already have a peer connection with remote description set
+      if (this.peerConnection && this.peerConnection.remoteDescription) {
+        this.log("warning", "Already have remote description, ignoring duplicate offer");
+        return;
+      }
+
+      // Close existing peer connection if any
+      if (this.peerConnection) {
+        this.peerConnection.close();
+      }
+
       // Create peer connection for receiving video
       this.peerConnection = new RTCPeerConnection({
         iceServers: ICE_SERVERS
@@ -516,9 +541,10 @@ class PeerManager {
 
       // Handle remote stream
       this.peerConnection.ontrack = (event) => {
+        this.log("info", "Received remote track");
         this.remoteStream = event.streams[0];
         this.callbacks.forEach(cb => cb.onVideoReceived?.(this.remoteStream!));
-        this.log("success", "Video stream received");
+        this.log("success", "Video stream received and callback triggered");
       };
 
       // Handle ICE candidates
@@ -528,13 +554,20 @@ class PeerManager {
             type: "ice-candidate",
             candidate: event.candidate
           };
-          this.connection.send(JSON.stringify(message));
+          // Send as binary data to ensure proper transmission
+          const jsonString = JSON.stringify(message);
+          const binaryData = new TextEncoder().encode(jsonString);
+          this.connection.send(binaryData);
         }
       };
 
       // Set remote description and create answer
+      this.log("info", "Setting remote description");
       await this.peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
+      
+      this.log("info", "Creating answer");
       const answer = await this.peerConnection.createAnswer();
+      this.log("info", "Setting local description");
       await this.peerConnection.setLocalDescription(answer);
 
       const answerMessage = {
@@ -543,7 +576,11 @@ class PeerManager {
       };
 
       if (this.connection) {
-        this.connection.send(JSON.stringify(answerMessage));
+        // Send as binary data to ensure proper transmission
+        const jsonString = JSON.stringify(answerMessage);
+        const binaryData = new TextEncoder().encode(jsonString);
+        this.connection.send(binaryData);
+        this.log("info", "Sent video answer");
       }
     } catch (err) {
       this.log("error", "Failed to handle video offer", String(err));
@@ -552,9 +589,18 @@ class PeerManager {
 
   private async handleVideoAnswer(data: { answer: RTCSessionDescriptionInit }) {
     try {
-      this.log("info", "Received video answer");
+      this.log("info", "Received video answer, setting remote description");
       if (this.peerConnection) {
+        const connectionState = this.peerConnection.signalingState;
+        this.log("info", `Current signaling state: ${connectionState}`);
+        
+        if (connectionState === "stable") {
+          this.log("warning", "Peer connection already in stable state, ignoring answer");
+          return;
+        }
+        
         await this.peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+        this.log("info", "Remote description set successfully");
       }
     } catch (err) {
       this.log("error", "Failed to handle video answer", String(err));
@@ -565,6 +611,7 @@ class PeerManager {
     try {
       if (this.peerConnection && data.candidate) {
         await this.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+        this.log("info", "Added ICE candidate");
       }
     } catch (err) {
       this.log("error", "Failed to handle ICE candidate", String(err));
@@ -638,6 +685,7 @@ class PeerManager {
 
     this.remoteStream = null;
     this.videoStreams = [];
+    this.setConnectionState("connected");
     this.log("info", "Video stream stopped");
   }
 }
