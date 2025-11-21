@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { ArrowLeft, Smartphone, Shield, Clock, Copy } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import { ArrowLeft, Monitor, Shield, Clock, Copy, Video, VideoOff } from "lucide-react";
 import Link from "next/link";
 import { QRCodeGenerator } from "@/components/qr-code-generator";
 import { ConnectionStatus } from "@/components/connection-status";
 import { ConnectionLogger, LogEntry } from "@/components/connection-logger";
 import { toast } from "sonner";
-import PeerManager, { ConnectionState, FileTransfer } from "@/services/peer-manager";
+import PeerManager, { ConnectionState, VideoStream } from "@/services/peer-manager";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { getTranslations } from "@/lib/client-i18n";
 import BuyMeACoffee from "@/components/BuyMeACoffee";
@@ -29,30 +29,29 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
   const [peerId, setPeerId] = useState<string>("");
   const [shortCode, setShortCode] = useState<string>("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [receivedFiles, setReceivedFiles] = useState<Array<{ name: string; blob: Blob }>>([]);
   const [enteredCode, setEnteredCode] = useState<string>("");
   const [connectionState, setConnectionState] = useState<ConnectionState>("waiting");
-  const [files, setFiles] = useState<FileTransfer[]>([]);
+  const [videoStreams, setVideoStreams] = useState<VideoStream[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [verificationCode, setVerificationCode] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [remoteStream, setRemoteStream] = useState<any>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const remoteVideoRef = useRef<any>(null);
 
   const handleLog = (log: LogEntry) => {
     setLogs((prev) => [...prev, log]);
   };
 
-  const handleFileReceived = (file: Blob, metadata: { name: string; type: string }) => {
-    setReceivedFiles((prev) => [...prev, { name: metadata.name, blob: file }]);
-    toast.success(`${t("receive.fileReceived")}: ${metadata.name}`);
-
-    // Auto-download
-    const url = URL.createObjectURL(file);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = metadata.name;
-    a.click();
-    URL.revokeObjectURL(url);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const handleVideoReceived = (stream: any) => {
+    setRemoteStream(stream);
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = stream;
+    }
+    toast.success(t("receive.streamReceived"));
   };
 
   useEffect(() => {
@@ -65,7 +64,7 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
         
         // Update other state from peer manager
         const managerState = peerManager.getState();
-        setFiles(managerState.files);
+        setVideoStreams(managerState.videoStreams);
         setError(managerState.error);
         setVerificationCode(managerState.verificationCode);
         setIsVerified(managerState.isVerified);
@@ -78,7 +77,7 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
           registerShortCode(managerState.peerId);
         }
       },
-      onFileReceived: handleFileReceived,
+      onVideoReceived: handleVideoReceived,
       onLog: handleLog,
     });
 
@@ -176,7 +175,7 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
                 <ConnectionStatus
                   state={connectionState}
                   role="receiver"
-                  filesCount={files.length}
+                  filesCount={videoStreams.length}
                 />
 
                 {error && (
@@ -200,7 +199,7 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
                     ) : (
                       <>
                         <div className="mb-8">
-                          <Smartphone className="w-16 h-16 text-blue-600 mx-auto mb-4" />
+                          <Monitor className="w-16 h-16 text-blue-600 mx-auto mb-4" />
                           <h2 className="text-2xl font-bold text-gray-900 mb-4">
                             {t("receive.readyToReceive")}
                           </h2>
@@ -307,36 +306,53 @@ export default function ReceivePage({ params }: { params: Promise<{ lang: string
                   </div>
                 )}
 
-                {/* Connected and receiving */}
+                {/* Connected and receiving video */}
                 {(connectionState === "connected" || connectionState === "transferring") && (
                   <div className="mt-6">
-                    <h3 className="text-lg font-semibold mb-4">{t("receive.fileTransferProgress")}</h3>
-                    {files.length === 0 ? (
-                      <div className="text-center py-8 text-gray-500">
-                        <p>{t("receive.waitingForFiles")}</p>
+                    <h3 className="text-lg font-semibold mb-4">{t("receive.videoStreamProgress")}</h3>
+                    
+                    {/* Remote video display */}
+                    <div className="mb-6">
+                      <div className="relative bg-black rounded-lg overflow-hidden" style={{ aspectRatio: '16/9' }}>
+                        <video
+                          ref={remoteVideoRef}
+                          autoPlay
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                        {!remoteStream && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-gray-900 bg-opacity-50">
+                            <Video className="w-16 h-16 text-gray-400" />
+                            <div className="ml-4 text-gray-400">
+                              <p>{t("receive.waitingForStream")}</p>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    ) : (
+                    </div>
+        
+                    {videoStreams.length > 0 && (
                       <div className="space-y-3">
-                        {files.map((file) => (
+                        {videoStreams.map((stream) => (
                           <div
-                            key={file.id}
+                            key={stream.id}
                             className="border rounded-lg p-4 bg-gray-50"
                           >
-                            <div className="flex justify-between items-center mb-2">
-                              <span className="font-medium truncate">{file.name}</span>
-                              <span className="text-sm text-gray-500">
-                                {(file.size / 1024 / 1024).toFixed(2)} MB
+                            <div className="flex justify-between items-center">
+                              <span className="font-medium">Camera Stream</span>
+                              <span className={`text-sm px-2 py-1 rounded ${
+                                stream.status === "streaming"
+                                  ? "bg-green-100 text-green-700"
+                                  : stream.status === "error"
+                                  ? "bg-red-100 text-red-700"
+                                  : "bg-gray-100 text-gray-700"
+                              }`}>
+                                {stream.status === "streaming" ? "Live" : stream.status}
                               </span>
                             </div>
-                            <div className="w-full bg-gray-200 rounded-full h-2">
-                              <div
-                                className="bg-blue-600 h-2 rounded-full transition-all"
-                                style={{ width: `${file.progress}%` }}
-                              />
-                            </div>
-                            <div className="mt-1 text-xs text-gray-600">
-                              {file.status === "completed" ? `✓ ${t("receive.complete")}` : `${Math.round(file.progress)}%`}
-                            </div>
+                            {stream.error && (
+                              <div className="mt-2 text-sm text-red-600">{stream.error}</div>
+                            )}
                           </div>
                         ))}
                       </div>

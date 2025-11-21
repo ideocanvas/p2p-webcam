@@ -1,12 +1,13 @@
 # P2P Webcam
 
-A peer-to-peer webcam sharing application built with Next.js and WebRTC, allowing users to share their webcam feed directly with others without requiring a central server for video streaming.
+A peer-to-peer webcam sharing application built with Next.js and WebRTC, allowing users to share their mobile phone camera with a PC via QR code and WebRTC connection. The PC can then use this as a virtual webcam in other meeting applications.
 
 ## Features
 
-- **Direct P2P Connection**: Share webcam feeds directly between browsers using WebRTC
-- **Real-time Video Streaming**: Low-latency video transmission between peers
-- **QR Code Connection**: Easy connection setup using QR codes
+- **Direct P2P Connection**: Share webcam feed directly from mobile to PC using WebRTC
+- **Real-time Video Streaming**: Low-latency video transmission between devices
+- **QR Code Connection**: Easy connection setup using QR codes on mobile
+- **Virtual Webcam**: Use the shared camera as a webcam in other applications
 - **Multi-language Support**: Available in English and Chinese
 - **Dark/Light Theme**: Toggle between themes for comfortable viewing
 - **Connection Status Monitoring**: Real-time connection status and logging
@@ -24,7 +25,7 @@ A peer-to-peer webcam sharing application built with Next.js and WebRTC, allowin
 
 ### Prerequisites
 
-- Node.js 18+ 
+- Node.js 18+
 - pnpm package manager
 
 ### Installation
@@ -58,19 +59,18 @@ cp .env.example .env.local
 
 ## Usage
 
-1. Open the application in your browser
-2. Allow camera access when prompted
-3. Click "Share" to start sharing your webcam
-4. Scan the QR code or share the link with another user
-5. The other user can join by scanning the code or visiting the link
+1. On PC: Open the application and click "Receive Webcam" to get a QR code
+2. On Mobile: Scan the QR code and allow camera access
+3. Mobile: Click "Share Camera" to start streaming
+4. PC: The video stream will appear and can be shared as a virtual webcam
 
 ## Project Structure
 
 ```
 app/
 ├── [lang]/           # Internationalized routes
-│   ├── send/         # Webcam sharing page
-│   └── receive/      # Video receiving page
+│   ├── send/         # Mobile camera sharing page
+│   └── receive/      # PC video receiving page
 ├── api/              # API routes for signaling
 └── globals.css       # Global styles
 

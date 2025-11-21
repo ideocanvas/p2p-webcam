@@ -13,19 +13,15 @@ export type ConnectionState =
   | "transferring"
   | "disconnected";
 
-export interface FileTransfer {
+export interface VideoStream {
   id: string;
-  name: string;
-  size: number;
-  type: string;
-  progress: number;
-  status: "pending" | "transferring" | "completed" | "error";
+  status: "pending" | "streaming" | "completed" | "error";
   error?: string;
 }
 
 interface PeerManagerCallbacks {
   onConnectionStateChange: (state: ConnectionState) => void;
-  onFileReceived?: (file: Blob, metadata: { name: string; type: string }) => void;
+  onVideoReceived?: (stream: MediaStream) => void;
   onLog?: (log: LogEntry) => void;
 }
 
@@ -43,26 +39,17 @@ class PeerManager {
 
   // State management
   private connectionState: ConnectionState = "waiting";
-  private files: FileTransfer[] = [];
+  private videoStreams: VideoStream[] = [];
   private error: string | null = null;
   private verificationCode: string | null = null;
   private isVerified: boolean = false;
+  private localStream: MediaStream | null = null;
+  private remoteStream: MediaStream | null = null;
+  private peerConnection: RTCPeerConnection | null = null;
 
   // Refs for cleanup
   private timeoutRef: NodeJS.Timeout | null = null;
   private verificationTimeoutRef: NodeJS.Timeout | null = null;
-  private fileBuffers = new Map<
-    string,
-    {
-      chunks: Uint8Array[];
-      metadata: {
-        name: string;
-        size: number;
-        type: string;
-        totalChunks: number;
-      };
-    }
-  >();
 
   static getInstance(): PeerManager {
     if (!PeerManager.instance) {
@@ -144,7 +131,6 @@ class PeerManager {
     }
 
     // Don't destroy the global peer instance, just close the connection
-    this.fileBuffers.clear();
   }
 
   private generateVerificationCode(): string {
@@ -289,102 +275,17 @@ class PeerManager {
         this.error = "Verification failed - please check the code and try again";
         this.setConnectionState("verifying"); // Stay in verifying state to allow retry
       }
-    } else if (dataObj.type === "file-metadata") {
-      // Only receiver should process file metadata
+    } else if (dataObj.type === "video-offer") {
+      // Handle WebRTC video offer
       if (this.role !== "receiver") return;
-
-      if (!this.isVerified) {
-        this.log("error", "File transfer attempted before verification");
-        return;
-      }
-
-      const { id, name, size, fileType, totalChunks } = dataObj as {
-        id: string;
-        name: string;
-        size: number;
-        fileType: string;
-        totalChunks: number;
-      };
-
-      this.fileBuffers.set(id, {
-        chunks: new Array(totalChunks),
-        metadata: { name, size, type: fileType, totalChunks },
-      });
-
-      // Update files state through callbacks
-      this.files = [
-        ...this.files,
-        { id, name, size, type: fileType, progress: 0, status: "transferring" },
-      ];
-
-      this.setConnectionState("transferring");
-      this.log(
-        "info",
-        `Receiving: ${name}`,
-        `${(size / 1024 / 1024).toFixed(2)} MB`
-      );
-    } else if (dataObj.type === "file-chunk") {
-      // Only receiver should process file chunks
-      if (this.role !== "receiver") return;
-
-      const { fileId, chunkIndex, chunk } = dataObj as {
-        fileId: string;
-        chunkIndex: number;
-        chunk: number[];
-      };
-      const fileBuffer = this.fileBuffers.get(fileId);
-
-      if (fileBuffer) {
-        fileBuffer.chunks[chunkIndex] = new Uint8Array(chunk);
-
-        const receivedChunks = fileBuffer.chunks.filter(
-          (c) => c !== undefined
-        ).length;
-        const progress =
-          (receivedChunks / fileBuffer.metadata.totalChunks) * 100;
-
-        // Update file progress
-        this.files = this.files.map((f) =>
-          f.id === fileId
-            ? {
-                ...f,
-                progress,
-                status: progress === 100 ? "completed" : "transferring",
-              }
-            : f
-        );
-
-        if (receivedChunks === fileBuffer.metadata.totalChunks) {
-          // Filter out any undefined chunks and create Blob
-          const validChunks = fileBuffer.chunks.filter(chunk => chunk !== undefined);
-          if (validChunks.length !== fileBuffer.metadata.totalChunks) {
-            this.log("error", `Missing chunks: expected ${fileBuffer.metadata.totalChunks}, got ${validChunks.length}`);
-            return;
-          }
-
-          const completeFile = new Blob(validChunks, {
-            type: fileBuffer.metadata.type,
-          });
-
-          // Verify file size
-          if (completeFile.size !== fileBuffer.metadata.size) {
-            this.log("error", `File size mismatch: expected ${fileBuffer.metadata.size}, got ${completeFile.size}`);
-            return;
-          }
-
-          this.callbacks.forEach(cb => cb.onFileReceived?.(completeFile, {
-            name: fileBuffer.metadata.name,
-            type: fileBuffer.metadata.type,
-          }));
-          this.log("success", `Received: ${fileBuffer.metadata.name} (${completeFile.size} bytes)`);
-
-          // Check if all files are complete
-          const allComplete = this.files.every((f) => f.status === "completed");
-          if (allComplete) {
-            this.setConnectionState("connected");
-          }
-        }
-      }
+      this.handleVideoOffer(dataObj as any);
+    } else if (dataObj.type === "video-answer") {
+      // Handle WebRTC video answer
+      if (this.role !== "sender") return;
+      this.handleVideoAnswer(dataObj as any);
+    } else if (dataObj.type === "ice-candidate") {
+      // Handle ICE candidates
+      this.handleIceCandidate(dataObj as any);
     }
   }
 
@@ -522,7 +423,7 @@ class PeerManager {
     });
   }
 
-  async sendFiles(filesToSend: File[]): Promise<void> {
+  async startVideoStream(): Promise<void> {
     if (this.connectionState !== "connected") {
       this.error = "No active connection. Please verify the connection first.";
       return;
@@ -535,120 +436,138 @@ class PeerManager {
 
     try {
       this.setConnectionState("transferring");
-      this.log("info", `Sending ${filesToSend.length} file(s)`);
+      this.log("info", "Starting video stream");
 
-      for (let fileIndex = 0; fileIndex < filesToSend.length; fileIndex++) {
-        const file = filesToSend[fileIndex];
-        const fileId = `${Date.now()}-${Math.random()}`;
-        const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      // Get user media
+      this.localStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: "user"
+        },
+        audio: false
+      });
 
-        try {
-          // Add file to tracking
-          this.files = [
-            ...this.files,
-            {
-              id: fileId,
-              name: file.name,
-              size: file.size,
-              type: file.type,
-              progress: 0,
-              status: "transferring",
-            },
-          ];
+      // Create peer connection for video
+      this.peerConnection = new RTCPeerConnection({
+        iceServers: ICE_SERVERS
+      });
 
-          this.log(
-            "info",
-            `Sending: ${file.name} (${fileIndex + 1}/${filesToSend.length})`,
-            `${(file.size / 1024 / 1024).toFixed(2)} MB`
-          );
+      // Add local stream to peer connection
+      this.localStream.getTracks().forEach(track => {
+        this.peerConnection!.addTrack(track, this.localStream!);
+      });
 
-          const metadata = {
-            type: "file-metadata",
-            id: fileId,
-            name: file.name,
-            size: file.size,
-            fileType: file.type,
-            totalChunks,
+      // Handle ICE candidates
+      this.peerConnection.onicecandidate = (event) => {
+        if (event.candidate && this.connection) {
+          const message = {
+            type: "ice-candidate",
+            candidate: event.candidate
           };
-
-          // Send metadata as binary data
-          const jsonString = JSON.stringify(metadata);
-          const binaryData = new TextEncoder().encode(jsonString);
-          if (this.connection) {
-            this.connection.send(binaryData);
-          }
-
-          const arrayBuffer = await file.arrayBuffer();
-          for (let i = 0; i < totalChunks; i++) {
-            // Add small delay between chunks to prevent overwhelming the connection
-            if (i > 0) {
-              await new Promise(resolve => setTimeout(resolve, 1));
-            }
-
-            const chunk = arrayBuffer.slice(
-              i * CHUNK_SIZE,
-              (i + 1) * CHUNK_SIZE
-            );
-
-            // For PeerJS with binary serialization, send chunk data as binary
-            const chunkData = {
-              type: "file-chunk",
-              fileId,
-              chunkIndex: i,
-              chunk: Array.from(new Uint8Array(chunk)),
-            };
-
-            // Send as binary data to avoid JSON size limits
-            const chunkJsonString = JSON.stringify(chunkData);
-            const chunkBinaryData = new TextEncoder().encode(chunkJsonString);
-            if (this.connection) {
-              this.connection.send(chunkBinaryData);
-            }
-
-            const progress = ((i + 1) / totalChunks) * 100;
-
-            // Update file progress
-            this.files = this.files.map((f) =>
-              f.id === fileId
-                ? {
-                    ...f,
-                    progress,
-                    status: progress === 100 ? "completed" : "transferring",
-                  }
-                : f
-            );
-
-            this.resetTimeout();
-          }
-
-          this.log("success", `✓ Sent: ${file.name}`);
-
-          // Small delay between files
-          if (fileIndex < filesToSend.length - 1) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        } catch (fileErr) {
-          this.log("error", `Failed to send: ${file.name}`, String(fileErr));
-
-          // Update file status to error
-          this.files = this.files.map((f) =>
-            f.id === fileId
-              ? { ...f, status: "error", error: String(fileErr) }
-              : f
-          );
-          // Continue with next file instead of stopping
+          this.connection.send(JSON.stringify(message));
         }
+      };
+
+      // Create and send offer
+      const offer = await this.peerConnection.createOffer();
+      await this.peerConnection.setLocalDescription(offer);
+
+      const offerMessage = {
+        type: "video-offer",
+        offer: offer
+      };
+
+      if (this.connection) {
+        this.connection.send(JSON.stringify(offerMessage));
       }
 
-      this.setConnectionState("connected");
-    } catch (err) {
-      this.log("error", "Transfer failed", String(err));
-      this.error = "Failed to send files";
+      // Add video stream to tracking
+      this.videoStreams = [
+        ...this.videoStreams,
+        {
+          id: "main-stream",
+          status: "streaming"
+        }
+      ];
 
-      // Mark all transferring files as error
-      this.files = this.files.map((f) =>
-        f.status === "transferring" ? { ...f, status: "error" } : f
+      this.log("success", "Video stream started");
+    } catch (err) {
+      this.log("error", "Failed to start video stream", String(err));
+      this.error = "Failed to start camera";
+
+      // Mark stream as error
+      this.videoStreams = this.videoStreams.map((stream) =>
+        stream.id === "main-stream"
+          ? { ...stream, status: "error", error: String(err) }
+          : stream
       );
+    }
+  }
+
+  private async handleVideoOffer(data: { offer: RTCSessionDescriptionInit }) {
+    try {
+      this.log("info", "Received video offer");
+
+      // Create peer connection for receiving video
+      this.peerConnection = new RTCPeerConnection({
+        iceServers: ICE_SERVERS
+      });
+
+      // Handle remote stream
+      this.peerConnection.ontrack = (event) => {
+        this.remoteStream = event.streams[0];
+        this.callbacks.forEach(cb => cb.onVideoReceived?.(this.remoteStream!));
+        this.log("success", "Video stream received");
+      };
+
+      // Handle ICE candidates
+      this.peerConnection.onicecandidate = (event) => {
+        if (event.candidate && this.connection) {
+          const message = {
+            type: "ice-candidate",
+            candidate: event.candidate
+          };
+          this.connection.send(JSON.stringify(message));
+        }
+      };
+
+      // Set remote description and create answer
+      await this.peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
+      const answer = await this.peerConnection.createAnswer();
+      await this.peerConnection.setLocalDescription(answer);
+
+      const answerMessage = {
+        type: "video-answer",
+        answer: answer
+      };
+
+      if (this.connection) {
+        this.connection.send(JSON.stringify(answerMessage));
+      }
+    } catch (err) {
+      this.log("error", "Failed to handle video offer", String(err));
+    }
+  }
+
+  private async handleVideoAnswer(data: { answer: RTCSessionDescriptionInit }) {
+    try {
+      this.log("info", "Received video answer");
+      if (this.peerConnection) {
+        await this.peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+      }
+    } catch (err) {
+      this.log("error", "Failed to handle video answer", String(err));
+    }
+  }
+
+  private async handleIceCandidate(data: { candidate: RTCIceCandidateInit }) {
+    try {
+      if (this.peerConnection && data.candidate) {
+        await this.peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+      }
+    } catch (err) {
+      this.log("error", "Failed to handle ICE candidate", String(err));
     }
   }
 
@@ -696,12 +615,30 @@ class PeerManager {
   getState() {
     return {
       connectionState: this.connectionState,
-      files: [...this.files],
+      videoStreams: [...this.videoStreams],
       error: this.error,
       verificationCode: this.verificationCode,
       isVerified: this.isVerified,
       peerId: this.peerId,
+      localStream: this.localStream,
+      remoteStream: this.remoteStream,
     };
+  }
+
+  stopVideoStream(): void {
+    if (this.localStream) {
+      this.localStream.getTracks().forEach(track => track.stop());
+      this.localStream = null;
+    }
+
+    if (this.peerConnection) {
+      this.peerConnection.close();
+      this.peerConnection = null;
+    }
+
+    this.remoteStream = null;
+    this.videoStreams = [];
+    this.log("info", "Video stream stopped");
   }
 }
 

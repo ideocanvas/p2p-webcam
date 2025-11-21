@@ -5,34 +5,28 @@ import PeerManager, { ConnectionState } from "@/services/peer-manager";
 import { LogEntry } from "@/components/connection-logger";
 
 
-interface FileTransfer {
+interface VideoStream {
   id: string;
-  name: string;
-  size: number;
-  type: string;
-  progress: number;
-  status: "pending" | "transferring" | "completed" | "error";
+  status: "pending" | "streaming" | "completed" | "error";
   error?: string;
 }
 
 interface UseWebRTCProps {
   role: "sender" | "receiver";
   sessionId: string;
-  onFileReceived?: (
-    file: Blob,
-    metadata: { name: string; type: string }
-  ) => void;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onVideoReceived?: (stream: any) => void;
   onLog?: (log: LogEntry) => void;
 }
 
 export function useWebRTC({
   role,
   sessionId,
-  onFileReceived,
+  onVideoReceived,
   onLog,
 }: UseWebRTCProps) {
   const [connectionState, setConnectionState] = useState<ConnectionState>("waiting");
-  const [files, setFiles] = useState<FileTransfer[]>([]);
+  const [videoStreams, setVideoStreams] = useState<VideoStream[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [verificationCode, setVerificationCode] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(false);
@@ -60,12 +54,12 @@ export function useWebRTC({
         
         // Update other state from peer manager
         const managerState = peerManager.getState();
-        setFiles(managerState.files);
+        setVideoStreams(managerState.videoStreams);
         setError(managerState.error);
         setVerificationCode(managerState.verificationCode);
         setIsVerified(managerState.isVerified);
       },
-      onFileReceived,
+      onVideoReceived,
       onLog,
     });
 
@@ -80,11 +74,16 @@ export function useWebRTC({
       unsubscribe();
       // Don't disconnect here to allow reconnection
     };
-  }, [role, sessionId, onFileReceived, onLog, log]);
+  }, [role, sessionId, onVideoReceived, onLog, log]);
 
-  const sendFiles = useCallback(async (filesToSend: File[]) => {
+  const startVideoStream = useCallback(async () => {
     const peerManager = PeerManager.getInstance();
-    await peerManager.sendFiles(filesToSend);
+    await peerManager.startVideoStream();
+  }, []);
+
+  const stopVideoStream = useCallback(() => {
+    const peerManager = PeerManager.getInstance();
+    peerManager.stopVideoStream();
   }, []);
 
   const submitVerificationCode = useCallback((enteredCode: string) => {
@@ -99,9 +98,10 @@ export function useWebRTC({
 
   return {
     connectionState,
-    files,
+    videoStreams,
     error,
-    sendFiles,
+    startVideoStream,
+    stopVideoStream,
     verificationCode,
     isVerified,
     submitVerificationCode,

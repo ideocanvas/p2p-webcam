@@ -1,12 +1,12 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, useEffect, Suspense, useRef } from "react";
 import { useSearchParams, useParams } from "next/navigation";
-import { ArrowLeft, Upload } from "lucide-react";
+import { ArrowLeft, Camera, Video, VideoOff } from "lucide-react";
 import Link from "next/link";
 import { ConnectionStatus } from "@/components/connection-status";
 import { ConnectionLogger, LogEntry } from "@/components/connection-logger";
-import PeerManager, { ConnectionState, FileTransfer } from "@/services/peer-manager";
+import PeerManager, { ConnectionState, VideoStream } from "@/services/peer-manager";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { getTranslations } from "@/lib/client-i18n";
 import BuyMeACoffee from "@/components/BuyMeACoffee";
@@ -21,10 +21,13 @@ function SendPageContent() {
   const [manualCode, setManualCode] = useState<string>("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [connectionState, setConnectionState] = useState<ConnectionState>("waiting");
-  const [files, setFiles] = useState<FileTransfer[]>([]);
+  const [videoStreams, setVideoStreams] = useState<VideoStream[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [verificationCode, setVerificationCode] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const localVideoRef = useRef<any>(null);
 
   const handleLog = (log: LogEntry) => {
     setLogs((prev) => [...prev, log]);
@@ -42,7 +45,7 @@ function SendPageContent() {
         
         // Update other state from peer manager
         const managerState = peerManager.getState();
-        setFiles(managerState.files);
+        setVideoStreams(managerState.videoStreams);
         setError(managerState.error);
         setVerificationCode(managerState.verificationCode);
         setIsVerified(managerState.isVerified);
@@ -92,12 +95,30 @@ function SendPageContent() {
     }
   };
 
-  const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = event.target.files;
-    if (fileList && fileList.length > 0) {
-      const filesArray = Array.from(fileList);
+  const handleStartCamera = async () => {
+    try {
       const peerManager = PeerManager.getInstance();
-      await peerManager.sendFiles(filesArray);
+      await peerManager.startVideoStream();
+      setIsStreaming(true);
+      
+      // Get the local stream and display it
+      const state = peerManager.getState();
+      if (state.localStream && localVideoRef.current) {
+        localVideoRef.current.srcObject = state.localStream;
+      }
+    } catch (err) {
+      console.error("Failed to start camera:", err);
+      setError("Failed to start camera. Please check permissions.");
+    }
+  };
+
+  const handleStopCamera = () => {
+    const peerManager = PeerManager.getInstance();
+    peerManager.stopVideoStream();
+    setIsStreaming(false);
+    
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = null;
     }
   };
 
@@ -106,7 +127,7 @@ function SendPageContent() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2">
           <div className="text-center">
-            <Upload className="w-16 h-16 text-green-600 mx-auto mb-4" />
+            <Camera className="w-16 h-16 text-green-600 mx-auto mb-4" />
             <h2 className="text-2xl font-bold text-gray-900 mb-4">{t("send.connectToReceiver")}</h2>
             <p className="text-gray-600 mb-8">
               {t("send.enterConnectionCode")}
@@ -158,7 +179,7 @@ function SendPageContent() {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="lg:col-span-2">
-        <ConnectionStatus state={connectionState} role="sender" filesCount={files.length} />
+        <ConnectionStatus state={connectionState} role="sender" filesCount={videoStreams.length} />
 
         {error && (
           <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
@@ -210,47 +231,71 @@ function SendPageContent() {
           </div>
         )}
 
-        {/* Connected and ready to send */}
+        {/* Connected and ready to stream */}
         {(connectionState === "connected" || connectionState === "transferring") && (
           <div className="mt-6">
-            <h3 className="text-lg font-semibold mb-4">{t("send.sendFiles")}</h3>
+            <h3 className="text-lg font-semibold mb-4">{t("send.shareCamera")}</h3>
 
-            <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-green-500 transition-colors">
-              <Upload className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-              <label className="cursor-pointer">
-                <span className="text-green-600 font-semibold hover:text-green-700">
-                  {t("send.clickToSelectFiles")}
-                </span>
-                <input
-                  type="file"
-                  multiple
-                  onChange={handleFileSelect}
-                  className="hidden"
-                  disabled={connectionState === "transferring"}
+            {/* Local video preview */}
+            <div className="mb-6">
+              <div className="relative bg-black rounded-lg overflow-hidden" style={{ aspectRatio: '16/9' }}>
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
                 />
-              </label>
-              <p className="text-sm text-gray-500 mt-2">{t("send.multipleFilesSupported")}</p>
+                {!isStreaming && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-gray-900 bg-opacity-50">
+                    <Camera className="w-16 h-16 text-gray-400" />
+                  </div>
+                )}
+              </div>
             </div>
 
-            {files.length > 0 && (
+            {/* Camera control buttons */}
+            <div className="flex justify-center space-x-4">
+              {!isStreaming ? (
+                <button
+                  onClick={handleStartCamera}
+                  className="flex items-center space-x-2 bg-green-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-green-700 transition-colors"
+                >
+                  <Video className="w-5 h-5" />
+                  <span>{t("send.clickToStartCamera")}</span>
+                </button>
+              ) : (
+                <button
+                  onClick={handleStopCamera}
+                  className="flex items-center space-x-2 bg-red-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-red-700 transition-colors"
+                >
+                  <VideoOff className="w-5 h-5" />
+                  <span>Stop Camera</span>
+                </button>
+              )}
+            </div>
+
+            <p className="text-sm text-gray-500 text-center mt-4">{t("send.cameraPermissionRequired")}</p>
+
+            {videoStreams.length > 0 && (
               <div className="mt-6 space-y-3">
-                {files.map((file) => (
-                  <div key={file.id} className="border rounded-lg p-4 bg-gray-50">
-                    <div className="flex justify-between items-center mb-2">
-                      <span className="font-medium truncate">{file.name}</span>
-                      <span className="text-sm text-gray-500">
-                        {(file.size / 1024 / 1024).toFixed(2)} MB
+                {videoStreams.map((stream) => (
+                  <div key={stream.id} className="border rounded-lg p-4 bg-gray-50">
+                    <div className="flex justify-between items-center">
+                      <span className="font-medium">Camera Stream</span>
+                      <span className={`text-sm px-2 py-1 rounded ${
+                        stream.status === "streaming"
+                          ? "bg-green-100 text-green-700"
+                          : stream.status === "error"
+                          ? "bg-red-100 text-red-700"
+                          : "bg-gray-100 text-gray-700"
+                      }`}>
+                        {stream.status === "streaming" ? "Live" : stream.status}
                       </span>
                     </div>
-                    <div className="w-full bg-gray-200 rounded-full h-2">
-                      <div
-                        className="bg-green-600 h-2 rounded-full transition-all"
-                        style={{ width: `${file.progress}%` }}
-                      />
-                    </div>
-                    <div className="mt-1 text-xs text-gray-600">
-                      {file.status === "completed" ? `✓ ${t("common.sent")}` : `${Math.round(file.progress)}%`}
-                    </div>
+                    {stream.error && (
+                      <div className="mt-2 text-sm text-red-600">{stream.error}</div>
+                    )}
                   </div>
                 ))}
               </div>
